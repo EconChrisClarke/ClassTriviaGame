@@ -227,7 +227,8 @@ function render() {
   if (!game || profileOpen) return;
   const s = game.status;
   const q = game.q;
-  const key = `${s}:${q ? q.idx : ''}:${q?.startAt?.toMillis?.() ?? ''}`;
+  const waiting = s === 'reveal' && game.reveal?.shown === false;   // teacher hasn't shown the answer yet
+  const key = `${s}:${q ? q.idx : ''}:${q?.startAt?.toMillis?.() ?? ''}:${waiting ? 'w' : ''}`;
   if (key === lastRendered) {
     // Same screen (e.g. the teacher added time): just refresh the countdown.
     if (s === 'question' && q && currentQ) { currentQ = q; startTimer(q); }
@@ -246,6 +247,8 @@ function render() {
     if (remainingMs(q) <= 0) showTimeUp(q);
     else if (q.type === 'heat') showHeat(q);
     else showMC(q);
+  } else if (waiting) {
+    showTimeUp(q || { idx: game.reveal.idx }, true);
   } else if (s === 'reveal' && game.reveal) {
     showResult();
   } else if (s === 'ended') {
@@ -283,13 +286,13 @@ function startTimer(q) {
 }
 function stopTimer() { if (timerRaf) cancelAnimationFrame(timerRaf); timerRaf = null; }
 
-function showTimeUp(q) {
+function showTimeUp(q, waiting = false) {
   currentQ = null;
   const a = store.ans[q.idx];
-  $('#lockedEmoji').textContent = '⏰';
+  $('#lockedEmoji').textContent = waiting ? '🥁' : '⏰';
   $('#lockedTitle').textContent = 'Time\'s up!';
-  $('#lockedSub').textContent = a ? 'Your answer is locked in. Results are coming up on the big screen…'
-    : 'No answer this time. Results are coming up on the big screen…';
+  const next = waiting ? 'Look at the big screen: the answer is coming up next…' : 'Results are coming up on the big screen…';
+  $('#lockedSub').textContent = (a ? 'Your answer is locked in. ' : 'No answer this time. ') + next;
   showView('locked');
 }
 

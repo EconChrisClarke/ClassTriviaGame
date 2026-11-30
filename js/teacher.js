@@ -853,17 +853,29 @@ async function closeQuestion(graceMs) {
   }
   if (!sc.closed.includes(idx)) sc.closed.push(idx);
 
-  const ranked = rankPlayers();
-  const top = ranked.slice(0, 5).map(p => ({ uid: p.uid, name: p.n, pts: Math.round(p.total * 100) / 100 }));
-  const reveal = qd.type === 'heat'
-    ? { idx, oval: qd.oval, oval2: qd.dots === 2 ? qd.oval2 : null, dots: qd.dots === 2 ? 2 : 1, correct: null, top }
-    : { idx, correct: qd.correct, oval: null, top };
+  // Phase 1: show how the class answered, but keep the correct answer (on screen and on phones)
+  // hidden until the teacher clicks "Reveal answer".
   await Promise.all([
-    setGame({ status: 'reveal', reveal, playerCount: Object.keys(sc.players).length }),
+    setGame({ status: 'reveal', reveal: { idx, shown: false }, playerCount: Object.keys(sc.players).length }),
     F.setDoc(F.doc(db, 'games', H.code, 'private', 'scores'), sc)
   ]);
   showReveal(idx);
 }
+
+/* Phase 2: send the correct answer and the top 5 to the phones, and mark it on the projector. */
+async function revealAnswer() {
+  const idx = H.game.reveal?.idx;
+  if (idx == null) return;
+  const qd = H.questions[idx];
+  const top = rankPlayers().slice(0, 5).map(p => ({ uid: p.uid, name: p.n, pts: Math.round(p.total * 100) / 100 }));
+  const reveal = qd.type === 'heat'
+    ? { idx, shown: true, oval: qd.oval, oval2: qd.dots === 2 ? qd.oval2 : null, dots: qd.dots === 2 ? 2 : 1, correct: null, top }
+    : { idx, shown: true, correct: qd.correct, oval: null, top };
+  const w = setGame({ reveal });   // updates H.game.reveal right away, before the network write
+  showReveal(idx);
+  await w;
+}
+$('#showAnswer').addEventListener('click', () => revealAnswer().catch(e => { console.error(e); toast('Couldn\'t reach the phones. Try again.'); }));
 
 /** Rank by total points, then by total answer time (missed questions count as the full timer). */
 function rankPlayers() {
@@ -880,6 +892,7 @@ function rankPlayers() {
 
 function showReveal(idx) {
   const qd = H.questions[idx];
+  const shown = !(H.game.reveal?.idx === idx && H.game.reveal.shown === false);
   const sc = H.scores;
   const recs = Object.values(sc.players).map(p => p.r[idx]).filter(Boolean);
   $('#hostCorner').textContent = `Join: ${H.code}`;
@@ -887,21 +900,22 @@ function showReveal(idx) {
   $('#rPrompt').textContent = qd.prompt;
   const nRight = recs.filter(r => r.c).length;
   const nHalf = recs.filter(r => r.k === 1).length;
-  $('#rStat').textContent = `${nRight} of ${recs.length} correct (${recs.length ? Math.round(100 * nRight / recs.length) : 0}%)`
-    + (qd.type === 'heat' && qd.dots === 2 ? ` · ${nHalf} got one of two` : '');
+  $('#rStat').textContent = !shown ? `${recs.length} ${recs.length === 1 ? 'answer' : 'answers'}`
+    : `${nRight} of ${recs.length} correct (${recs.length ? Math.round(100 * nRight / recs.length) : 0}%)`
+      + (qd.type === 'heat' && qd.dots === 2 ? ` · ${nHalf} got one of two` : '');
   const body = $('#rBody');
   if (qd.type === 'heat') {
     body.innerHTML = `<div class="heatbig pop"><img alt=""><canvas></canvas></div>`;
     getImage(qd.imageId).then(src => {
       const img = $('img', body);
-      img.onload = () => drawHeat($('canvas', body), img, recs, heatOvals(qd));
+      img.onload = () => drawHeat($('canvas', body), img, recs, shown ? heatOvals(qd) : []);
       img.src = src;
     });
   } else {
     const counts = qd.choices.map((_, i) => recs.filter(r => r.ch === i).length);
     const max = Math.max(1, ...counts);
     body.innerHTML = `<div class="tiles">${qd.choices.map((c, i) => `
-      <div class="tile c${i} pop ${qd.correct.includes(i) ? 'right' : 'wrong'}" style="--i:${i}">
+      <div class="tile c${i} pop ${!shown ? '' : qd.correct.includes(i) ? 'right' : 'wrong'}" style="--i:${i}">
         <div class="bar" data-w="${(100 * counts[i] / max).toFixed(1)}"></div>
         ${SHAPES[i]}<span>${esc(c)}</span><span class="count">${counts[i]}</span>
       </div>`).join('')}</div>`;
@@ -909,8 +923,10 @@ function showReveal(idx) {
   }
   const last = idx >= H.questions.length - 1;
   $('#nextBtn').textContent = last ? 'Final results 🏁' : 'Next question ▶';
+  $('#showAnswer').classList.toggle('hidden', shown);
+  $('#toBoard').classList.toggle('hidden', !shown);
   hostView('reveal');
-  if (recs.length && nRight / recs.length >= 0.8) confetti(90);
+  if (shown && recs.length && nRight / recs.length >= 0.8) confetti(90);
 }
 
 /** Heat overlay: blur every tap into a density field, colour it, then outline the correct oval(s). */
